@@ -738,8 +738,15 @@ export async function reverseGeocode(lat, lng) {
       if (data?.address) {
         const a = data.address;
         const parts = [
-          a.road || a.suburb || a.neighbourhood,
-          a.city || a.town || a.village || a.county,
+          a.road,
+          a.village ||
+            a.town ||
+            a.municipality ||
+            a.city_district ||
+            a.city ||
+            a.county ||
+            a.suburb ||
+            a.neighbourhood,
           a.state_district,
           a.state,
           a.postcode,

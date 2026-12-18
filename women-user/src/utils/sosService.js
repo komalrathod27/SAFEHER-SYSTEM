@@ -14,7 +14,7 @@ export const activateSOSAlert = () => {
     Swal.fire({
       icon: "warning",
       title: "Login Required",
-      text: "Aapko pehle login karna hoga taaki volunteers ko aapka live location share ho sake.",
+      text: "Please log in first so volunteers can receive your live location.",
       showCancelButton: true,
       confirmButtonText: "Go to Login",
       cancelButtonText: "Cancel",
@@ -39,7 +39,7 @@ export const activateSOSAlert = () => {
   // 2. Confirmation modal
   Swal.fire({
     title: "🚨 ACTIVATE EMERGENCY SOS?",
-    text: "Aapka live GPS location turant volunteers ke saath share ho jayega!",
+    text: "Your live GPS location will be shared with volunteers immediately.",
     icon: "warning",
     showCancelButton: true,
     confirmButtonColor: "#dc2626",
@@ -51,7 +51,7 @@ export const activateSOSAlert = () => {
 
     Swal.fire({
       title: "Fetching GPS Live Location...",
-      text: "Aapka live location check ho raha hai...",
+      text: "Checking your live location...",
       allowOutsideClick: false,
       didOpen: () => {
         Swal.showLoading();
@@ -84,7 +84,7 @@ export const activateSOSAlert = () => {
           Swal.fire({
             icon: "success",
             title: "🚨 SOS Alert Sent!",
-            text: "Aapka live location volunteers aur trusted contacts ko share ho gaya hai. Tracking map open ho raha hai...",
+            text: "Your live location has been shared with volunteers and trusted contacts. Opening the tracking map...",
             timer: 2000,
             showConfirmButton: false,
           }).then(() => {
@@ -97,7 +97,7 @@ export const activateSOSAlert = () => {
             title: "SOS Error",
             text:
               err.response?.data?.message ||
-              "Failed to trigger SOS. Emergency Helpline 112 par call karein.",
+              "Failed to trigger SOS. Call Emergency Helpline 112.",
             confirmButtonColor: "#dc2626",
           });
         });
