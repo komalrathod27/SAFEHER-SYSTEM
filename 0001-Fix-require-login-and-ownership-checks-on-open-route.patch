@@ -1,0 +1,513 @@
+From ee996e0f617329a74abc1fe713c900339ab6770b Mon Sep 17 00:00:00 2001
+From: Komal Rathod <komalr2006@gmail.com>
+Date: Fri, 18 Dec 2026 16:40:13 +0530
+Subject: [PATCH] Fix: require login and ownership checks on open routes
+
+- getwomanuserdetails: admin or the woman herself only
+- getreportspdf: admin, report owner, or volunteers for Verified reports
+- trust-score / volunteer-badges: admin, the volunteer, or a woman being helped
+- my-responses: the volunteer only, with fewer fields returned
+- Frontends now send the token (PDFs are downloaded as files with the token)
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01VxbHQqX4Dm9UhJvaMjGDSf
+---
+ administrator/src/pages/adminreports.jsx     | 16 ++--
+ administrator/src/utils/downloadReportPdf.js | 23 +++++
+ server/server.js                             | 90 ++++++++++++++++++--
+ volunteer/src/pages/badges.jsx               |  3 +-
+ volunteer/src/pages/incidentreports.jsx      | 13 ++-
+ volunteer/src/pages/responses.jsx            |  3 +-
+ volunteer/src/pages/trustscore.jsx           |  6 +-
+ volunteer/src/utils/downloadReportPdf.js     | 23 +++++
+ volunteer/src/utils/volunteerIdentity.js     | 20 +++++
+ women-user/src/components/header.jsx         |  1 +
+ women-user/src/pages/myreports.jsx           | 18 ++--
+ women-user/src/pages/sostracking.jsx         |  5 +-
+ women-user/src/utils/downloadReportPdf.js    | 23 +++++
+ 13 files changed, 217 insertions(+), 27 deletions(-)
+ create mode 100644 administrator/src/utils/downloadReportPdf.js
+ create mode 100644 volunteer/src/utils/downloadReportPdf.js
+ create mode 100644 women-user/src/utils/downloadReportPdf.js
+
+diff --git a/administrator/src/pages/adminreports.jsx b/administrator/src/pages/adminreports.jsx
+index b0d0feb6..265c0760 100644
+--- a/administrator/src/pages/adminreports.jsx
++++ b/administrator/src/pages/adminreports.jsx
+@@ -1,5 +1,6 @@
+ import { useCallback, useEffect, useState } from "react";
+ import axios from "axios";
++import { downloadReportPdf } from "../utils/downloadReportPdf";
+ 
+ function AdminReports() {
+   const [reports, setReports] = useState([]);
+@@ -429,11 +430,16 @@ function AdminReports() {
+                 <button
+                   type="button"
+                   className="btn btn-outline-primary btn-sm"
+-                  onClick={() => {
+-                    window.open(
+-                      `http://localhost:3000/api/getreportspdf/${selectedReport?._id}`,
+-                      "_blank",
+-                    );
++                  onClick={async () => {
++                    try {
++                      const session = JSON.parse(
++                        sessionStorage.getItem("mydata"),
++                      );
++                      await downloadReportPdf(selectedReport?._id, session?.token);
++                    } catch (error) {
++                      console.error("PDF download failed:", error);
++                      alert("Unable to download the report. Please try again.");
++                    }
+                   }}
+                 >
+                   <i className="mdi mdi-file-pdf-box mr-1"></i>
+diff --git a/administrator/src/utils/downloadReportPdf.js b/administrator/src/utils/downloadReportPdf.js
+new file mode 100644
+index 00000000..a043322d
+--- /dev/null
++++ b/administrator/src/utils/downloadReportPdf.js
+@@ -0,0 +1,23 @@
++import axios from "axios";
++
++// Downloads an incident report PDF using the logged-in user's token.
++// (window.open cannot send an Authorization header, so we fetch it as a file.)
++export async function downloadReportPdf(reportId, token) {
++  const response = await axios.get(
++    `http://localhost:3000/api/getreportspdf/${reportId}`,
++    {
++      responseType: "blob",
++      headers: { Authorization: `Bearer ${token || ""}` },
++    },
++  );
++  const url = window.URL.createObjectURL(
++    new Blob([response.data], { type: "application/pdf" }),
++  );
++  const link = document.createElement("a");
++  link.href = url;
++  link.download = `SafeHer-Incident-Report-${reportId}.pdf`;
++  document.body.appendChild(link);
++  link.click();
++  link.remove();
++  window.URL.revokeObjectURL(url);
++}
+diff --git a/server/server.js b/server/server.js
+index 77e0fd3e..7515a140 100644
+--- a/server/server.js
++++ b/server/server.js
+@@ -1287,8 +1287,11 @@ app.get(
+ );
+ 
+ //Get reports PDF API
+-app.get("/api/getreportspdf/:id", async (req, res) => {
++app.get("/api/getreportspdf/:id", requireSOSSession, async (req, res) => {
+   try {
++    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
++      return res.status(400).json({ message: "Invalid report ID." });
++    }
+     const report = await incidentReport.findById(req.params.id);
+     if (!report) {
+       return res.status(404).json({
+@@ -1296,6 +1299,18 @@ app.get("/api/getreportspdf/:id", async (req, res) => {
+       });
+     }
+ 
++    // Admin: any report. Woman: only her own. Volunteer: only verified reports.
++    const { role, userId } = req.sosSession;
++    const canDownload =
++      role === "admin" ||
++      (role === "woman" && String(report.womanId) === String(userId)) ||
++      (role === "volunteer" && report.status === "Verified");
++    if (!canDownload) {
++      return res.status(403).json({
++        message: "You are not authorized to download this report.",
++      });
++    }
++
+     const doc = new PDFDocument({
+       size: "A4",
+       margin: 50,
+@@ -3020,9 +3035,20 @@ app.get("/api/getwomanusers", requireAdminSession, async (req, res) => {
+ });
+ 
+ // Get particular woman user details
+-app.get("/api/getwomanuserdetails/:_id", async (req, res) => {
++app.get("/api/getwomanuserdetails/:_id", requireSOSSession, async (req, res) => {
+   try {
+     const _id = req.params._id;
++    if (!mongoose.Types.ObjectId.isValid(_id)) {
++      return res.status(400).json({ message: "Invalid woman user ID." });
++    }
++    const { role, userId } = req.sosSession;
++    const canView =
++      role === "admin" || (role === "woman" && String(userId) === String(_id));
++    if (!canView) {
++      return res.status(403).json({
++        message: "You are not authorized to view this profile.",
++      });
++    }
+     const data = await womanUser.findById(_id).select("-password");
+ 
+     if (!data) {
+@@ -4416,7 +4442,7 @@ app.put("/api/sos/cancel/:id", requireWomanSession, async (req, res) => {
+ });
+ 
+ // My Responses API for volunteer
+-app.get("/api/sos/my-responses/:volunteerId", async (req, res) => {
++app.get("/api/sos/my-responses/:volunteerId", requireVolunteerSession, async (req, res) => {
+   try {
+     const { volunteerId } = req.params;
+     if (!mongoose.Types.ObjectId.isValid(volunteerId)) {
+@@ -4425,6 +4451,12 @@ app.get("/api/sos/my-responses/:volunteerId", async (req, res) => {
+         message: "Invalid volunteer ID",
+       });
+     }
++    if (String(volunteerId) !== String(req.volunteerId)) {
++      return res.status(403).json({
++        success: false,
++        message: "You are not authorized to view these responses.",
++      });
++    }
+ 
+     const responses = await sosAlert
+       .find({
+@@ -4436,12 +4468,29 @@ app.get("/api/sos/my-responses/:volunteerId", async (req, res) => {
+           },
+         ],
+       })
+-      .sort({ updatedAt: -1, createdAt: -1 });
++      .select(
++        "_id womanName womanAddress emergencyType status createdAt acceptedAt resolvedAt updatedAt rejectedByVolunteerIds volunteerId",
++      )
++      .sort({ updatedAt: -1, createdAt: -1 })
++      .lean();
++
++    // Only show a woman's address for SOS requests this volunteer actually handled.
++    const safeResponses = responses.map(({ volunteerId: assignedId, ...r }) => ({
++      ...r,
++      womanAddress:
++        String(assignedId) === String(volunteerId)
++          ? r.womanAddress
++          : "Hidden (request dismissed)",
++      // do not leak other volunteers' IDs to this volunteer
++      rejectedByVolunteerIds: (r.rejectedByVolunteerIds || []).filter(
++        (id) => String(id) === String(volunteerId),
++      ),
++    }));
+ 
+     return res.status(200).json({
+       success: true,
+-      total: responses.length,
+-      responses,
++      total: safeResponses.length,
++      responses: safeResponses,
+     });
+   } catch (error) {
+     console.error("Error fetching volunteer responses:", error);
+@@ -4549,7 +4598,22 @@ async function calculateVolunteerTrustScore(volunteerId) {
+ }
+ 
+ // Trust Score API for volunteer
+-app.get("/api/sos/trust-score/:volunteerId", async (req, res) => {
++// Who may see a volunteer's trust score / badges:
++// the admin, the volunteer herself/himself, or a woman that volunteer is helping.
++async function canViewVolunteerStats(session, volunteerId) {
++  if (session.role === "admin") return true;
++  if (session.role === "volunteer") {
++    return String(session.userId) === String(volunteerId);
++  }
++  if (session.role === "woman") {
++    return Boolean(
++      await sosAlert.exists({ womanId: String(session.userId), volunteerId }),
++    );
++  }
++  return false;
++}
++
++app.get("/api/sos/trust-score/:volunteerId", requireSOSSession, async (req, res) => {
+   try {
+     const { volunteerId } = req.params;
+     if (!mongoose.Types.ObjectId.isValid(volunteerId)) {
+@@ -4557,6 +4621,11 @@ app.get("/api/sos/trust-score/:volunteerId", async (req, res) => {
+         message: "Invalid volunteer ID.",
+       });
+     }
++    if (!(await canViewVolunteerStats(req.sosSession, volunteerId))) {
++      return res.status(403).json({
++        message: "You are not authorized to view this volunteer's trust score.",
++      });
++    }
+     const result = await calculateVolunteerTrustScore(volunteerId);
+     return res.status(200).json(result);
+   } catch (error) {
+@@ -4741,7 +4810,7 @@ async function updateVolunteerBadges(volunteerId) {
+ }
+ 
+ //get volunteer badges for particular volunteer
+-app.get("/api/volunteer-badges/:volunteerId", async (req, res) => {
++app.get("/api/volunteer-badges/:volunteerId", requireSOSSession, async (req, res) => {
+   try {
+     const { volunteerId } = req.params;
+     if (!mongoose.Types.ObjectId.isValid(volunteerId)) {
+@@ -4749,6 +4818,11 @@ app.get("/api/volunteer-badges/:volunteerId", async (req, res) => {
+         message: "Invalid volunteer ID.",
+       });
+     }
++    if (!(await canViewVolunteerStats(req.sosSession, volunteerId))) {
++      return res.status(403).json({
++        message: "You are not authorized to view this volunteer's badges.",
++      });
++    }
+ 
+     const stats = await updateVolunteerBadges(volunteerId);
+     const badgeDetails = [
+diff --git a/volunteer/src/pages/badges.jsx b/volunteer/src/pages/badges.jsx
+index 96ec622f..e3213dd5 100644
+--- a/volunteer/src/pages/badges.jsx
++++ b/volunteer/src/pages/badges.jsx
+@@ -9,7 +9,7 @@ import {
+   Zap,
+ } from "lucide-react";
+ import "../volunteer-css/badges.css";
+-import { getVolunteerId } from "../utils/volunteerIdentity";
++import { getVolunteerId, getVolunteerToken } from "../utils/volunteerIdentity";
+ 
+ function BadgeIcon({ type, size = 64 }) {
+   const icons = {
+@@ -113,6 +113,7 @@ function Badges() {
+         }
+         const response = await fetch(
+           `http://localhost:3000/api/volunteer-badges/${volunteerId}`,
++          { headers: { Authorization: `Bearer ${getVolunteerToken()}` } },
+         );
+ 
+         const data = await response.json();
+diff --git a/volunteer/src/pages/incidentreports.jsx b/volunteer/src/pages/incidentreports.jsx
+index f21c8005..23ad142e 100644
+--- a/volunteer/src/pages/incidentreports.jsx
++++ b/volunteer/src/pages/incidentreports.jsx
+@@ -1,5 +1,7 @@
+ import React, { useEffect, useState } from "react";
+ import axios from "axios";
++import { downloadReportPdf } from "../utils/downloadReportPdf";
++import { getVolunteerToken } from "../utils/volunteerIdentity";
+ import "../volunteer-css/incidentreport.css";
+ 
+ function IncidentReports() {
+@@ -273,10 +275,13 @@ function IncidentReports() {
+               <button
+                 className="incident-pdf-button"
+                 onClick={() =>
+-                  window.open(
+-                    `http://localhost:3000/api/getreportspdf/${selectedReport._id}`,
+-                    "_blank",
+-                  )
++                  downloadReportPdf(
++                    selectedReport._id,
++                    getVolunteerToken(),
++                  ).catch((error) => {
++                    console.error("PDF download failed:", error);
++                    alert("Unable to download the report. Please try again.");
++                  })
+                 }
+               >
+                 📄 Download PDF
+diff --git a/volunteer/src/pages/responses.jsx b/volunteer/src/pages/responses.jsx
+index dd5c1898..08a5a723 100644
+--- a/volunteer/src/pages/responses.jsx
++++ b/volunteer/src/pages/responses.jsx
+@@ -1,6 +1,6 @@
+ import React, { useEffect, useState } from "react";
+ import axios from "axios";
+-import { getVolunteerId } from "../utils/volunteerIdentity";
++import { getVolunteerId, getVolunteerToken } from "../utils/volunteerIdentity";
+ import "../volunteer-css/responses.css";
+ 
+ function Responses() {
+@@ -23,6 +23,7 @@ function Responses() {
+ 
+         const res = await axios.get(
+           `http://localhost:3000/api/sos/my-responses/${volunteerId}`,
++          { headers: { Authorization: `Bearer ${getVolunteerToken()}` } },
+         );
+ 
+         setResponses(
+diff --git a/volunteer/src/pages/trustscore.jsx b/volunteer/src/pages/trustscore.jsx
+index ccb6bba6..3fa5efa5 100644
+--- a/volunteer/src/pages/trustscore.jsx
++++ b/volunteer/src/pages/trustscore.jsx
+@@ -1,6 +1,6 @@
+ import React, { useEffect, useState } from "react";
+ import "../volunteer-css/TrustScore.css";
+-import { getVolunteerId } from "../utils/volunteerIdentity";
++import { getVolunteerId, getVolunteerToken } from "../utils/volunteerIdentity";
+ 
+ function TrustScore() {
+   const [data, setData] = useState(null);
+@@ -16,7 +16,9 @@ function TrustScore() {
+       return;
+     }
+ 
+-    fetch(`http://localhost:3000/api/sos/trust-score/${volunteerId}`)
++    fetch(`http://localhost:3000/api/sos/trust-score/${volunteerId}`, {
++      headers: { Authorization: `Bearer ${getVolunteerToken()}` },
++    })
+       .then((res) => {
+         if (!res.ok) throw new Error("Failed to load Trust Score.");
+         return res.json();
+diff --git a/volunteer/src/utils/downloadReportPdf.js b/volunteer/src/utils/downloadReportPdf.js
+new file mode 100644
+index 00000000..a043322d
+--- /dev/null
++++ b/volunteer/src/utils/downloadReportPdf.js
+@@ -0,0 +1,23 @@
++import axios from "axios";
++
++// Downloads an incident report PDF using the logged-in user's token.
++// (window.open cannot send an Authorization header, so we fetch it as a file.)
++export async function downloadReportPdf(reportId, token) {
++  const response = await axios.get(
++    `http://localhost:3000/api/getreportspdf/${reportId}`,
++    {
++      responseType: "blob",
++      headers: { Authorization: `Bearer ${token || ""}` },
++    },
++  );
++  const url = window.URL.createObjectURL(
++    new Blob([response.data], { type: "application/pdf" }),
++  );
++  const link = document.createElement("a");
++  link.href = url;
++  link.download = `SafeHer-Incident-Report-${reportId}.pdf`;
++  document.body.appendChild(link);
++  link.click();
++  link.remove();
++  window.URL.revokeObjectURL(url);
++}
+diff --git a/volunteer/src/utils/volunteerIdentity.js b/volunteer/src/utils/volunteerIdentity.js
+index ff80bcdf..44b6bd4a 100644
+--- a/volunteer/src/utils/volunteerIdentity.js
++++ b/volunteer/src/utils/volunteerIdentity.js
+@@ -18,3 +18,23 @@ export function getVolunteerId() {
+ 
+   return null;
+ }
++
++export function getVolunteerToken() {
++  const storedValues = [
++    sessionStorage.getItem("mydata"),
++    localStorage.getItem("mydata"),
++  ];
++
++  for (const storedValue of storedValues) {
++    if (!storedValue) continue;
++
++    try {
++      const user = JSON.parse(storedValue);
++      if (user.token) return String(user.token);
++    } catch (error) {
++      console.error("Unable to read volunteer login token:", error);
++    }
++  }
++
++  return "";
++}
+diff --git a/women-user/src/components/header.jsx b/women-user/src/components/header.jsx
+index a3c9f5e9..a24300c9 100644
+--- a/women-user/src/components/header.jsx
++++ b/women-user/src/components/header.jsx
+@@ -23,6 +23,7 @@ function Header() {
+       try {
+         const response = await axios.get(
+           `http://localhost:3000/api/getwomanuserdetails/${userSession.user_id}`,
++          { headers: { Authorization: `Bearer ${userSession.token || ""}` } },
+         );
+         if (isMounted) {
+           setProfilePhoto(response.data.profile_photo || "");
+diff --git a/women-user/src/pages/myreports.jsx b/women-user/src/pages/myreports.jsx
+index 7e3e3473..dd736625 100644
+--- a/women-user/src/pages/myreports.jsx
++++ b/women-user/src/pages/myreports.jsx
+@@ -2,6 +2,7 @@ import React from "react";
+ import swal from "sweetalert2";
+ import "../safeher-css/myreports.css";
+ import axios from "axios";
++import { downloadReportPdf } from "../utils/downloadReportPdf";
+ 
+ function MyReports() {
+   const [reports, setReports] = React.useState([]);
+@@ -158,11 +159,18 @@ function MyReports() {
+     });
+   };
+ 
+-  const downloadReport = (report) => {
+-    window.open(
+-      `http://localhost:3000/api/getreportspdf/${report._id}`,
+-      "_blank",
+-    );
++  const downloadReport = async (report) => {
++    try {
++      const session = JSON.parse(localStorage.getItem("mydata") || "null");
++      await downloadReportPdf(report._id, session?.token);
++    } catch (error) {
++      console.error("PDF download failed:", error);
++      swal.fire({
++        icon: "error",
++        title: "Download failed",
++        text: "Unable to download the report. Please try again.",
++      });
++    }
+   };
+ 
+   return (
+diff --git a/women-user/src/pages/sostracking.jsx b/women-user/src/pages/sostracking.jsx
+index bcf9dfba..cbc61c5d 100644
+--- a/women-user/src/pages/sostracking.jsx
++++ b/women-user/src/pages/sostracking.jsx
+@@ -513,9 +513,12 @@ function SOSTracking() {
+     const fetchVolunteerStats = async () => {
+       try {
+         const [trustResponse, badgesResponse] = await Promise.all([
+-          Axios.get(`http://localhost:3000/api/sos/trust-score/${volunteerId}`),
++          Axios.get(`http://localhost:3000/api/sos/trust-score/${volunteerId}`, {
++            headers: { Authorization: `Bearer ${user?.token || ""}` },
++          }),
+           Axios.get(
+             `http://localhost:3000/api/volunteer-badges/${volunteerId}`,
++            { headers: { Authorization: `Bearer ${user?.token || ""}` } },
+           ),
+         ]);
+ 
+diff --git a/women-user/src/utils/downloadReportPdf.js b/women-user/src/utils/downloadReportPdf.js
+new file mode 100644
+index 00000000..a043322d
+--- /dev/null
++++ b/women-user/src/utils/downloadReportPdf.js
+@@ -0,0 +1,23 @@
++import axios from "axios";
++
++// Downloads an incident report PDF using the logged-in user's token.
++// (window.open cannot send an Authorization header, so we fetch it as a file.)
++export async function downloadReportPdf(reportId, token) {
++  const response = await axios.get(
++    `http://localhost:3000/api/getreportspdf/${reportId}`,
++    {
++      responseType: "blob",
++      headers: { Authorization: `Bearer ${token || ""}` },
++    },
++  );
++  const url = window.URL.createObjectURL(
++    new Blob([response.data], { type: "application/pdf" }),
++  );
++  const link = document.createElement("a");
++  link.href = url;
++  link.download = `SafeHer-Incident-Report-${reportId}.pdf`;
++  document.body.appendChild(link);
++  link.click();
++  link.remove();
++  window.URL.revokeObjectURL(url);
++}
+-- 
+2.43.0
+
