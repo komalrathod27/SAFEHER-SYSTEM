@@ -1202,6 +1202,20 @@ const incidentReport = new mongoose.model(
   }),
 );
 
+function isValidIncidentDateTime(date, time) {
+  if (typeof date !== "string" || typeof time !== "string") return false;
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!dateMatch || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) return false;
+
+  const [, year, month, day] = dateMatch.map(Number);
+  const parsedDate = new Date(Date.UTC(year, month - 1, day));
+  return (
+    parsedDate.getUTCFullYear() === year &&
+    parsedDate.getUTCMonth() === month - 1 &&
+    parsedDate.getUTCDate() === day
+  );
+}
+
 //Add incident report API for women user
 app.post(
   "/api/addincidentreport",
@@ -1227,6 +1241,13 @@ app.post(
       ) {
         return res.status(400).json({
           message: "All incident report fields are required.",
+        });
+      }
+
+      if (!isValidIncidentDateTime(incidentDate, incidentTime)) {
+        return res.status(400).json({
+          message:
+            "Please enter a valid incident date and time in 24-hour format.",
         });
       }
 
@@ -1845,18 +1866,45 @@ app.put("/api/womanactivity/:_id", requireWomanSession, async (req, res) => {
   }
 });
 
+// ==========================================
+// LIMITS (abuse protection)
+// ==========================================
+const MAX_TRUSTED_CONTACTS = 5; // per woman
+const MAX_SOS_EMAILS_PER_HOUR = 3; // SOS emails sent per woman per hour (SOS itself is never blocked)
+
+function normalizeIndianPhoneNumber(value) {
+  const compact = value.trim().replace(/[\s()-]/g, "");
+  const digits = compact.startsWith("+91")
+    ? compact.slice(3)
+    : compact.startsWith("91") && compact.length === 12
+      ? compact.slice(2)
+      : compact;
+
+  return /^[6-9]\d{9}$/.test(digits) ? digits : null;
+}
+
 //Trusted Contact API for woman
 app.post("/api/addTrustedContact", requireWomanSession, async (req, res) => {
   try {
     const { contactName, relationship, email } = req.body;
-    const phoneNo =
+    const submittedPhoneNo =
       typeof req.body.phoneNo === "string" ? req.body.phoneNo.trim() : "";
+    const phoneNo = submittedPhoneNo
+      ? normalizeIndianPhoneNumber(submittedPhoneNo)
+      : "";
     const normalizedEmail =
       typeof email === "string" ? email.trim().toLowerCase() : "";
 
     if (!contactName || !relationship || !normalizedEmail) {
       return res.status(400).json({
         message: "Contact name, relationship, and email are required.",
+      });
+    }
+
+    if (submittedPhoneNo && !phoneNo) {
+      return res.status(400).json({
+        message:
+          "Enter a valid 10-digit Indian mobile number, optionally with the +91 country code.",
       });
     }
 
@@ -1960,14 +2008,24 @@ app.put(
     try {
       const { _id } = req.params;
       const { contactName, relationship, email } = req.body;
-      const phoneNo =
+      const submittedPhoneNo =
         typeof req.body.phoneNo === "string" ? req.body.phoneNo.trim() : "";
+      const phoneNo = submittedPhoneNo
+        ? normalizeIndianPhoneNumber(submittedPhoneNo)
+        : "";
       const normalizedEmail =
         typeof email === "string" ? email.trim().toLowerCase() : "";
 
       if (!contactName || !relationship || !normalizedEmail) {
         return res.status(400).json({
           message: "Contact name, relationship, and email are required.",
+        });
+      }
+
+      if (submittedPhoneNo && !phoneNo) {
+        return res.status(400).json({
+          message:
+            "Enter a valid 10-digit Indian mobile number, optionally with the +91 country code.",
         });
       }
 

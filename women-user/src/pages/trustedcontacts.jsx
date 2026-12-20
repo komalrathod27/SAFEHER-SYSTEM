@@ -3,6 +3,17 @@ import "../safeher-css/trustedcontacts.css";
 import Swal from "sweetalert2";
 import Axios from "axios";
 
+function normalizeIndianPhoneNumber(value) {
+  const compact = value.trim().replace(/[\s()-]/g, "");
+  const digits = compact.startsWith("+91")
+    ? compact.slice(3)
+    : compact.startsWith("91") && compact.length === 12
+      ? compact.slice(2)
+      : compact;
+
+  return /^[6-9]\d{9}$/.test(digits) ? digits : null;
+}
+
 function TrustedContacts() {
   const [contacts, setContacts] = useState([]);
 
@@ -68,6 +79,19 @@ function TrustedContacts() {
       return;
     }
 
+    const normalizedPhoneNo = phoneNo
+      ? normalizeIndianPhoneNumber(phoneNo)
+      : "";
+    if (phoneNo && !normalizedPhoneNo) {
+      Swal.fire({
+        icon: "warning",
+        title: "Invalid Phone Number",
+        text: "Enter a valid 10-digit Indian mobile number, optionally with the +91 country code.",
+        confirmButtonColor: "#2f80ed",
+      });
+      return;
+    }
+
     if (email === "") {
       Swal.fire({
         icon: "warning",
@@ -94,7 +118,7 @@ function TrustedContacts() {
       {
         contactName: contactName,
         relationship: relationship,
-        phoneNo: phoneNo,
+        phoneNo: normalizedPhoneNo,
         email: email,
       },
       {
@@ -233,9 +257,11 @@ function TrustedContacts() {
           </label>
           <input
             id="editPhoneNo"
+            type="tel"
             class="swal2-input"
-            placeholder="Enter phone number (optional)"
+            placeholder="10-digit Indian mobile number (optional)"
             value="${contact.phoneNo}"
+            inputmode="tel"
             style="width: 100%; margin: 0; box-sizing: border-box;"
           />
         </div>
@@ -278,8 +304,18 @@ function TrustedContacts() {
         const relationship = document.getElementById("editRelationship").value;
 
         const phoneNo = document.getElementById("editPhoneNo").value.trim();
+        const normalizedPhoneNo = phoneNo
+          ? normalizeIndianPhoneNumber(phoneNo)
+          : "";
 
         const email = document.getElementById("editEmail").value.trim();
+
+        if (phoneNo && !normalizedPhoneNo) {
+          Swal.showValidationMessage(
+            "Enter a valid 10-digit Indian mobile number, optionally with the +91 country code.",
+          );
+          return false;
+        }
 
         if (!email) {
           Swal.showValidationMessage("Please enter an email address.");
@@ -304,7 +340,7 @@ function TrustedContacts() {
         return {
           contactName,
           relationship,
-          phoneNo,
+          phoneNo: normalizedPhoneNo,
           email,
         };
       },
@@ -512,7 +548,8 @@ function TrustedContacts() {
                 <input
                   type="tel"
                   id="phoneNo"
-                  placeholder="Enter phone number (optional)"
+                  placeholder="10-digit Indian mobile number (optional)"
+                  inputMode="tel"
                 />
               </div>
 

@@ -3,6 +3,20 @@ import swal from "sweetalert2";
 import "../safeher-css/reportincident.css";
 import axios from "axios";
 
+function isValidIncidentDateTime(date, time) {
+  if (typeof date !== "string" || typeof time !== "string") return false;
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!dateMatch || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) return false;
+
+  const [, year, month, day] = dateMatch.map(Number);
+  const parsedDate = new Date(Date.UTC(year, month - 1, day));
+  return (
+    parsedDate.getUTCFullYear() === year &&
+    parsedDate.getUTCMonth() === month - 1 &&
+    parsedDate.getUTCDate() === day
+  );
+}
+
 function ReportIncident() {
   const [fileName, setFileName] = React.useState("No file chosen");
   const handleSubmit = async () => {
@@ -67,6 +81,16 @@ function ReportIncident() {
         icon: "warning",
         title: "Oops!",
         text: "Please select the incident time.",
+        confirmButtonColor: "#287df5",
+      });
+      return;
+    }
+
+    if (!isValidIncidentDateTime(incidentDate, incidentTime)) {
+      swal.fire({
+        icon: "warning",
+        title: "Invalid Date or Time",
+        text: "Please enter a valid incident date and time (24-hour format).",
         confirmButtonColor: "#287df5",
       });
       return;
@@ -198,7 +222,7 @@ function ReportIncident() {
             <div className="ri-field">
               <label htmlFor="ri-time">Incident Time</label>
 
-              <input id="ri-time" type="time" />
+              <input id="ri-time" type="time" step="60" />
             </div>
           </div>
 
